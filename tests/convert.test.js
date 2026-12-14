@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const C = require('../node-loader.js');
@@ -109,4 +110,29 @@ test('выгрузка: архив — корректный zip, отчёт со
   assert.equal(Buffer.from(zip.slice(0, 4)).toString('latin1'), 'PK\x03\x04');
   const report = C.core.csv.parse(C.services.exporter.report(results));
   assert.equal(report.length - 1, results.reduce((n, r) => n + Math.max(1, r.issues.length + r.xsd.errors.length), 0));
+});
+
+/* Отпечатки результата v1 на образцах, снятые до появления профиля v2 (sha256, первые 16 знаков):
+   XML с именами файлов, замечания, отчёт и ZIP. Любое изменение выхода v1 должно быть осознанным. */
+test('v1 по умолчанию и с явным schemaVersion: XML, замечания, отчёт и архив совпадают с эталоном до v2', () => {
+  const sha = data => crypto.createHash('sha256').update(data).digest('hex').slice(0, 16);
+  const expected = {
+    'busn_registered_users_profile_info.csv': ['3cfb904f42d9a8d1', 'e6e07f4887b7d914', 'c297c47180154465', '489cd0d6e7ab3c1b'],
+    'legal_registered_users2_profile_info.csv': ['6489bacd36c863a3', '1c016bb959ccde8e', '043c79fda2b86132', 'bce7d3150c39cdb2'],
+    'legal_registered_users_profile_info.csv': ['a7b2a5a50256d966', 'a1d7ecd01d2292ce', '2b585d2be8c0f1a8', 'd5055fbaf719f01f'],
+    'prsn_registered_users_profile_info.csv': ['382c159e4b248e12', '3438b7415de2752e', 'aff9facbb4eef7ac', '798b59af4ec808b5'],
+  };
+  for (const [name, hashes] of Object.entries(expected)) {
+    for (const options of [undefined, { schemaVersion: 'v1' }]) {
+      const results = convertAll(sample(name), options);
+      const actual = [
+        sha(results.map(r => `${r.fileName}\n${r.xml}`).join('\n')),
+        sha(JSON.stringify(results.map(r => r.issues))),
+        sha(C.services.exporter.report(results, options)),
+        sha(Buffer.from(C.services.exporter.archive(results, options))),
+      ];
+      assert.deepEqual(actual, hashes, `${name} ${options ? 'v1 явно' : 'по умолчанию'}`);
+      assert.ok(results.every(r => r.schemaVersion === 'v1' && !('roles' in r)));
+    }
+  }
 });

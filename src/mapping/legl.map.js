@@ -5,6 +5,14 @@
   const t = C.mapping.transforms;
   const S = C.mapping.shared;
 
+  /** Сведения самого клиента для «Иной информации» (в v2 — первыми, до связанных лиц и банка). */
+  const OWN_INFO = [
+    ['Email',                     'main.email'],
+    ['Сайт',                      'main.site'],
+    ['Место гос. регистрации',    'req.regPlace'],
+  ];
+  S.OWN_INFO.LEGL = OWN_INFO;
+
   C.mapping.LEGL = [
   //    поле (выход)                 источник (вход)                    преобразование
     map('client.type',              konst('1')                                          ),
@@ -25,9 +33,7 @@
     map('addrPrb.*',                src('req.addrPost'),               t.address        ),
     map('addrReg.region',           src('req.okato', 'req.okatoReport'), t.okatoRegion  ),  // если регион не найден в адресе
     map('client.other',             parts([
-      ['Email',                     'main.email'],
-      ['Сайт',                      'main.site'],
-      ['Место гос. регистрации',    'req.regPlace'],
+      ...OWN_INFO,
       ['ЕИО, должность',            'ceo.position'],
       ['ЕИО, ФИО',                  ['ceo.lastName', 'ceo.firstName', 'ceo.middleName']],
       ['ЕИО, дата рождения',        'ceo.birthDate'],

@@ -12,7 +12,7 @@
     }
     switch (entry.origin) {
       case 'csv':      return h('span', { class: 'chip csv', title: entry.source ? `колонка ${entry.source}` : '' }, `csv: ${entry.sourceLabel}`);
-      case 'rule':     return h('span', { class: 'chip rule' }, 'правило системы');
+      case 'rule':     return h('span', { class: 'chip rule', title: entry.note }, entry.role ? `правило приложения (${entry.role})` : 'правило системы');
       case 'settings': return h('span', { class: 'chip settings' }, 'настройки');
       case 'default':  return h('span', { class: 'chip default', title: entry.note }, 'по умолчанию');
       default:         return null;

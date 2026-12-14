@@ -3,7 +3,8 @@
      массив строк      повторяющийся элемент
      объект            значения дочерних элементов (для правил «объект.*»)
      undefined         элемент не выводится
-   ctx.warn(текст) добавляет предупреждение, ctx.asDefault(причина) помечает значение как умолчание. */
+   ctx.warn(текст) добавляет предупреждение, ctx.error(текст) — ошибку строки,
+   ctx.asDefault(причина) помечает значение как умолчание. */
 (function (C) {
   'use strict';
   const D = C.model.dict;
@@ -75,6 +76,37 @@
       return D.passport[field];
     };
   }
+
+  // ---------- связанные лица (v2) ----------
+  /* Для ЕИО, представителя и бенефициара проверки строже, чем для основного клиента:
+     сомнительное значение не выводится и делает строку ошибочной, иначе в XML попадёт другое лицо. */
+
+  /** Предупреждения преобразования становятся ошибками строки: невозможная дата роли — ошибка. */
+  const strict = fn => (value, ctx) => fn(value, { ...ctx, warn: ctx.error });
+
+  /** Число, испорченное Excel (4,08E+19), — ошибка: утраченные цифры не восстановить. Иначе — обычная проверка. */
+  const noExcel = (label, fn) => (value, ctx) => {
+    if (isExcelDamaged(value)) return ctx.error(`${label} «${clean(value)}»: значение повреждено при пересохранении в Excel, не выведено`);
+    return fn ? fn(value, ctx) : value;
+  };
+
+  /** Документ связанного лица: только паспорт РФ. Другой документ не выдаётся за паспорт: ошибка (один раз, на коде). */
+  function passportOnly(field) {
+    return (value, ctx) => {
+      if (clean(value) === D.passport.sourceValue) return D.passport[field];
+      if (field === 'code') ctx.error(`вид документа «${clean(value)}» не «${D.passport.sourceValue}»: документ не выведен`);
+      return undefined;
+    };
+  }
+
+  /** Серия или номер паспорта: строка как есть, с ведущими нулями. Нули не дописываются, неверная длина — предупреждение. */
+  const passportPart = (label, digits) => noExcel(`${label} паспорта`, (value, ctx) => {
+    const v = clean(value);
+    const n = v.replace(/\s/g, '');
+    if (!/^\d+$/.test(n)) ctx.warn(`${label} паспорта «${v}» содержит не только цифры`);
+    else if (n.length !== digits) ctx.warn(`${label} паспорта «${v}»: ${n.length} цифр вместо ${digits}, проверьте (ведущие нули не дописываются)`);
+    return v;
+  });
 
   function okopf(value, ctx) {
     const hit = D.okopf[clean(value).toLowerCase().replace(/ё/g, 'е')];
@@ -159,9 +191,40 @@
     return out.join('; ');
   }
 
+  /** Пара «Подпись: значение» для текстового поля; повреждённое Excel значение помечается. */
+  function pair(label, value) {
+    const v = clean(value).replace(/\s+/g, ' ');
+    if (!v) return null;
+    const damaged = isExcelDamaged(v);
+    return { text: damaged ? `${label}: ${v} (значение повреждено в Excel)` : `${label}: ${v}`, damaged, value: v };
+  }
+
+  /**
+   * Собирает текстовое поле (ДопИнфо, ИнаяИнф) из целых пар в заданном порядке, не длиннее limit символов.
+   * Пара, которая не помещается, пропускается целиком, следующие пробуются дальше.
+   * @param items [{ label, value, aliases }]
+   * @returns {{ text, used: [item], dropped: [item], damaged: [item] }}
+   */
+  function packPairs(items, limit) {
+    const parts = [], used = [], dropped = [], damaged = [];
+    let length = 0;
+    for (const it of items) {
+      const p = pair(it.label, it.value);
+      if (!p) continue;
+      const size = [...p.text].length + (parts.length ? 2 : 0);
+      if (length + size > limit) { dropped.push(it); continue; }
+      parts.push(p.text);
+      used.push(it);
+      if (p.damaged) damaged.push({ ...it, value: p.value });
+      length += size;
+    }
+    return { text: parts.join('; '), used, dropped, damaged };
+  }
+
   C.mapping.transforms = {
     date, inn, ogrn, kpp, bik, okpo, snils, okved,
     country, citizenshipKind, passport, okopf, pepFlag, kinship, okatoRegion,
     address, otherInfo,
+    strict, noExcel, passportOnly, passportPart, isExcelDamaged, pair, packPairs,
   };
 })(globalThis.Comita);

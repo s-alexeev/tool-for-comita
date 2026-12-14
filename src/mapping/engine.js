@@ -10,16 +10,20 @@
   const isEmpty = v => v == null || v === '' || (Array.isArray(v) && !v.length);
   const getOption = (options, name) => name.split('.').reduce((o, k) => (o == null ? o : o[k]), options);
 
+  /** Записывает значение по пути, если оно непустое и путь ещё не занят: первое правило побеждает. */
+  function put(values, path, value, entry) {
+    if (isEmpty(value) || values.has(path)) return;
+    values.set(path, { ...entry, value });
+  }
+
   /**
-   * @param row      { алиас колонки: значение }
-   * @param spec     { type, input (входная структура), rules, defaults, model, pathOf }
-   * @param options  настройки конвертера
-   * @returns {{ values: Map, issues: [{ level, field, message }] }}
+   * Применяет правила по порядку и пишет значения в values, замечания — в issues.
+   * role — { label } для правил связанного лица (v2): замечание получает имя роли и исходный алиас
+   * колонки (ceo.inn, agent.inn, ben.inn), подпись источника — имя роли.
    */
-  function apply(row, spec, options = {}) {
-    const values = new Map();
-    const issues = [];
+  function run(row, spec, rules, options, values, issues, role) {
     const headerOf = alias => (spec.input.columns.find(c => c.alias === alias) || {}).header || alias;
+    const say = message => (role ? `${role.label}: ${message}` : message);
 
     /** Читает источник правила: { value, origin, source, sourceLabel }. */
     function read(source) {
@@ -31,15 +35,10 @@
       }
       const alias = source.aliases.find(a => !isEmpty(row[a])) || source.aliases[0];
       if (!spec.input.aliases.has(alias)) throw new Error(`Маппинг ${spec.type}: во входной структуре нет колонки «${alias}»`);
-      return { value: row[alias], origin: 'csv', source: alias, sourceLabel: headerOf(alias).trim() };
+      return { value: row[alias], origin: 'csv', source: alias, sourceLabel: say(headerOf(alias).trim()) };
     }
 
-    function put(path, value, entry) {
-      if (isEmpty(value) || values.has(path)) return;
-      values.set(path, { ...entry, value });
-    }
-
-    for (const r of spec.rules) {
+    for (const r of rules) {
       const path = spec.pathOf(r.target);
       if (r.rule === 'required') {
         if (!values.has(path)) issues.push({ level: 'error', field: r.target, message: r.message });
@@ -47,23 +46,52 @@
       }
       const input = read(r.source);
       if (isEmpty(input.value)) continue;
+      const field = role ? input.source || r.target : r.target;
       const entry = { origin: input.origin, source: input.source, sourceLabel: input.sourceLabel };
+      if (role) Object.assign(entry, { field, role: role.label });
+      if (r.note) entry.note = r.note;
       const ctx = {
         row, type: spec.type, options,
-        warn: message => { issues.push({ level: 'warn', field: r.target, message }); },
+        warn: message => { issues.push({ level: 'warn', field, message: say(message) }); },
+        error: message => { issues.push({ level: 'error', field, message: say(message) }); },
         asDefault: note => { entry.origin = 'default'; entry.note = note; },
       };
       const result = r.transform ? r.transform(input.value, ctx) : input.value;
       if (r.target.endsWith('.*')) {
-        for (const [tag, v] of Object.entries(result || {})) put(`${path}/${tag}`, v, entry);
-      } else put(path, result, entry);
+        for (const [tag, v] of Object.entries(result || {})) put(values, `${path}/${tag}`, v, entry);
+      } else put(values, path, result, entry);
     }
+  }
 
+  /** Значения по умолчанию (mapping/defaults.js) для полей, оставшихся пустыми. */
+  function applyDefaults(values, spec) {
     for (const d of spec.defaults) {
       if (d.only && !d.only.includes(spec.type)) continue;
-      put(spec.pathOf(d.target), d.value, { origin: 'default', note: d.reason });
+      put(values, spec.pathOf(d.target), d.value, { origin: 'default', note: d.reason });
     }
+  }
 
+  /** Обязательные поля после проверки по схеме: значение, не выведенное в XML, не считается заполненным. */
+  function checkRequired(values, spec, rules, issues) {
+    for (const r of rules) {
+      if (r.rule !== 'required') continue;
+      const entry = values.get(spec.pathOf(r.target));
+      if (!entry || entry.value === undefined) issues.push({ level: 'error', field: r.target, message: r.message });
+    }
+  }
+
+  /**
+   * Профиль v1: правила по порядку (required — в момент своей очереди), умолчания, приведение к схеме.
+   * @param row      { алиас колонки: значение }
+   * @param spec     { type, input (входная структура), rules, defaults, model, pathOf }
+   * @param options  настройки конвертера
+   * @returns {{ values: Map, issues: [{ level, field, message }] }}
+   */
+  function apply(row, spec, options = {}) {
+    const values = new Map();
+    const issues = [];
+    run(row, spec, spec.rules, options, values, issues);
+    applyDefaults(values, spec);
     fitToSchema(values, spec.model, issues);
     return { values, issues };
   }
@@ -77,16 +105,18 @@
       const decl = model.find(path);
       if (!decl || !decl.simple) throw new Error(`Маппинг: «${path}» не является простым элементом схемы`);
       const name = decl.name;
+      const field = entry.field || name;
+      const lead = entry.role ? `${entry.role}: ${name}` : name;
       const fit = raw => {
         let v = String(raw).replace(/[\r\n]+/g, ' ').trim();
         const tooLong = checkSimple(decl.simple, v).find(p => p.facet === 'maxLength');
         if (tooLong) {
-          issues.push({ level: 'warn', field: name, message: `${name}: текст длиннее ${tooLong.limit} символов, обрезан` });
+          issues.push({ level: 'warn', field, message: `${lead}: текст длиннее ${tooLong.limit} символов, обрезан` });
           v = [...v].slice(0, tooLong.limit).join('').trim();
         }
         const problems = checkSimple(decl.simple, v);
         if (!problems.length) return v;
-        issues.push({ level: 'warn', field: name, message: `${name}: значение «${v}» ${problems[0].message}, не выведено` });
+        issues.push({ level: 'warn', field, message: `${lead}: значение «${v}» ${problems[0].message}, не выведено` });
         entry.rejected = v;
         return undefined;
       };
@@ -95,5 +125,5 @@
     }
   }
 
-  C.mapping.engine = { apply };
+  C.mapping.engine = { apply, run, put, applyDefaults, fitToSchema, checkRequired, isEmpty };
 })(globalThis.Comita);

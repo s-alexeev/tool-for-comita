@@ -5,6 +5,14 @@
   const t = C.mapping.transforms;
   const S = C.mapping.shared;
 
+  /** Сведения самого клиента для «Иной информации» (в v2 — первыми, до связанных лиц и банка). */
+  const OWN_INFO = [
+    ['Сайт',                      'ip.site'],
+    ['Почтовый адрес',            'main.addrPost'],
+    ['Место гос. регистрации ИП', 'ip.regPlace'],
+  ];
+  S.OWN_INFO.BUSN = OWN_INFO;
+
   C.mapping.BUSN = [
   //    поле (выход)                 источник (вход)                    преобразование
     map('client.type',              konst('3')                                          ),
@@ -15,9 +23,7 @@
     map('fl.regAuthority',          src('ip.regAuthority')                              ),
     map('fl.okved2',                src('ip.okved'),                   t.okved          ),
     map('client.other',             parts([
-      ['Сайт',                      'ip.site'],
-      ['Почтовый адрес',            'main.addrPost'],
-      ['Место гос. регистрации ИП', 'ip.regPlace'],
+      ...OWN_INFO,
       ...S.BENEFICIARY_INFO,
       ...S.BANK_INFO,
       ...S.INVESTOR_INFO,

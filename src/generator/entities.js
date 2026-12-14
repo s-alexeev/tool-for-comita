@@ -147,12 +147,12 @@
     };
   }
 
-  /** Представитель: у ЮЛ есть всегда, у ФЛ и ИП — изредка. Без представителя — «NOAGENT». */
+  /** Представитель: у ЮЛ есть всегда, у ФЛ и ИП — изредка. Без представителя — «NOAGENT» (dict.roles.agent). */
   function agent(rnd, type, reg, ctx) {
-    if (type !== 'LEGL' && rnd.chance(0.85)) return { userType: 'NOAGENT', person: {}, authority: {} };
+    if (type !== 'LEGL' && rnd.chance(0.85)) return { userType: C.model.dict.roles.agent.no, person: {}, authority: {} };
     const issued = addDays(reg.applied, -rnd.int(1, 300));
     return {
-      userType: 'AGENT', agentId: uuid(rnd), regDate: fmt(reg.registered),
+      userType: C.model.dict.roles.agent.yes, agentId: uuid(rnd), regDate: fmt(reg.registered),
       person: person(rnd, ctx),
       authority: {
         docName: rnd.pick(D.authority), docNumber: String(rnd.int(1, 999)),

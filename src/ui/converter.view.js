@@ -6,6 +6,7 @@
   const { load } = C.services.load;
   const { convertAll } = C.services.convert;
   const exporter = C.services.exporter;
+  const { schema } = C.services;
 
   const LIST_LIMIT = 500;
   const SETTINGS_KEY = 'comita.employee';
@@ -17,6 +18,12 @@
     ['bad', 'с ошибками', r => !r.ok],
     ['warn', 'с предупреждениями', r => r.issues.some(i => i.level === 'warn')],
   ];
+
+  const ROLE_TAGS = [['ceo', 'ОрганУправления'], ['agent', 'Представитель'], ['ben', 'Бенефициар']];
+  const ROLE_STATE = {
+    created: ['ok', 'в XML'], text: ['default', 'текстом в ИнаяИнф'], warnText: ['default', 'текстом, с предупреждением'],
+    error: ['bad', 'ошибка, текстом в ИнаяИнф'],
+  };
 
   const warnings = r => r.issues.filter(i => i.level === 'warn').length;
   const errors = r => r.xsd.errors.length + r.issues.filter(i => i.level === 'error').length;
@@ -42,7 +49,10 @@
       tab: 'structure',
       hideEmpty: false,
       employee: settings.load(SETTINGS_KEY, { lastName: '', firstName: '', middleName: '', position: '' }),
+      schemaVersion: schema.DEFAULT,  // версия XSD для всей партии; при открытии всегда v1
     };
+    const isV1 = () => state.schemaVersion === schema.DEFAULT;
+    const exportOptions = () => ({ schemaVersion: state.schemaVersion, loadIssues: state.loadIssues });
 
     const summary = h('div', { class: 'summary' });
     const list = h('div', { class: 'client-list' });
@@ -58,9 +68,9 @@
       for (const f of state.files) {
         const loaded = load(f.text, f.name);
         state.loadIssues.push(...loaded.issues);
-        if (loaded.type) state.results.push(...convertAll(loaded, { employee: state.employee }));
+        if (loaded.type) state.results.push(...convertAll(loaded, { employee: state.employee, schemaVersion: state.schemaVersion }));
       }
-      const keep = state.selected && state.results.find(r => r.id === state.selected.id && r.type === state.selected.type);
+      const keep = state.selected && state.results.find(r => r.id === state.selected.id && r.type === state.selected.type && r.line === state.selected.line);
       state.selected = keep || state.results[0] || null;
       render();
     }
@@ -77,13 +87,21 @@
       if (!state.files.length) return fill(summary);
       const ok = state.results.filter(r => r.ok).length;
       const withWarnings = state.results.filter(r => warnings(r)).length;
+      const skipped = state.loadIssues.filter(i => i.level === 'error').length;
+      const files = exporter.names(state.schemaVersion);
+      // v2: выгрузка доступна и без готовых XML — в отчёте диагностика пропущенных строк и файлов.
+      const canExport = isV1() ? n > 0 : true;
       fill(summary,
+        h('span', { class: 'chip rule', title: 'Версия XSD, по которой построены и проверены все XML партии' }, `XSD ${state.schemaVersion}`),
         h('span', {}, `Файлов: ${state.files.length}. Клиентов: ${n}.`),
-        h('span', { class: ok === n ? 'good' : 'bad-text' }, `Прошли проверку: ${ok} из ${n}.`),
+        h('span', { class: ok === n ? 'good' : 'bad-text' }, isV1() ? `Прошли проверку: ${ok} из ${n}.` : `Готовы к импорту: ${ok} из ${n}.`),
         h('span', { class: withWarnings ? 'warn-text' : '' }, `С предупреждениями: ${withWarnings}.`),
+        !isV1() && skipped > 0 && h('span', { class: 'bad-text' }, `Ошибок загрузки: ${skipped}.`),
         h('span', { class: 'spacer' }),
-        h('button', { disabled: !n, onclick: () => download('clientinfo_xml.zip', exporter.archive(state.results), 'application/zip') }, 'Скачать все XML (zip)'),
-        h('button', { disabled: !n, onclick: () => download('отчёт.csv', exporter.report(state.results), 'text/csv;charset=utf-8') }, 'Отчёт (csv)'));
+        h('button', { disabled: !canExport, title: isV1() ? null : 'В архив v2 попадают только XML, готовые к импорту, и отчёт',
+          onclick: () => download(files.archive, exporter.archive(state.results, exportOptions()), 'application/zip') },
+          isV1() ? 'Скачать все XML (zip)' : 'Скачать готовые XML (zip)'),
+        h('button', { disabled: !canExport, onclick: () => download(files.report, exporter.report(state.results, exportOptions()), 'text/csv;charset=utf-8') }, 'Отчёт (csv)'));
     }
 
     function renderFileIssues() {
@@ -119,6 +137,9 @@
       if (!items.length) return h('p', { class: 'good' }, 'XML соответствует XSD, замечаний нет.');
       return h('div', {},
         h('p', { class: r.xsd.ok ? 'good' : 'bad-text' }, r.xsd.ok ? 'XML соответствует XSD.' : `XML не соответствует XSD: ошибок — ${r.xsd.errors.length}.`),
+        r.xsd.ok && !r.ok && h('p', { class: 'bad-text' }, isV1()
+          ? 'Есть ошибки входных данных: проверьте их перед импортом.'
+          : 'Есть ошибки входных данных: документ показан для диагностики и не попадёт в архив v2.'),
         h('ul', { class: 'issue-list' }, items.map(i => h('li', { class: i.level },
           h('span', { class: 'chip ' + (i.level === 'error' ? 'bad' : 'default') }, i.label), ' ', i.text))));
     }
@@ -141,10 +162,17 @@
       fill(detail,
         h('div', { class: 'detail-head' },
           h('h2', {}, r.title || r.id),
-          h('span', { class: 'chip ' + (r.ok ? 'ok' : 'bad') }, r.ok ? 'проверка пройдена' : 'есть ошибки'),
-          h('span', { class: 'muted' }, `строка ${r.line} csv`),
+          h('span', { class: 'chip ' + (r.ok ? 'ok' : 'bad') }, r.ok ? (isV1() ? 'проверка пройдена' : 'готов к импорту') : 'есть ошибки'),
+          !isV1() && h('span', { class: 'chip ' + (r.xsd.ok ? 'ok' : 'bad') }, r.xsd.ok ? 'XSD пройдена' : 'XSD не пройдена'),
+          h('span', { class: 'muted' }, `строка ${r.line} csv · XSD ${r.schemaVersion}`),
           h('span', { class: 'spacer' }),
-          h('button', { onclick: () => download(r.fileName, r.xml, 'application/xml') }, 'Скачать XML')),
+          h('button', { title: r.ok ? null : 'Документ с ошибками — только для диагностики',
+            onclick: () => download(r.fileName, r.xml, 'application/xml') }, r.ok ? 'Скачать XML' : 'Скачать XML (диагностика)')),
+        r.roles && h('div', { class: 'detail-head' },
+          h('span', { class: 'muted' }, 'Связанные лица:'),
+          ROLE_TAGS.filter(([k]) => r.roles[k] && r.roles[k] !== 'none').map(([k, tag]) =>
+            h('span', { class: 'chip ' + ROLE_STATE[r.roles[k]][0] }, `${tag}: ${ROLE_STATE[r.roles[k]][1]}`)),
+          ROLE_TAGS.every(([k]) => !r.roles[k] || r.roles[k] === 'none') && h('span', { class: 'muted' }, 'нет')),
         h('div', { class: 'subtabs' }, tabs.map(([key, label]) =>
           h('button', { class: 'pill' + (state.tab === key ? ' active' : ''), onclick: () => { state.tab = key; renderDetail(); } }, label))),
         body);
@@ -162,6 +190,14 @@
           if (state.files.length) recalculate();
         } })))));
 
+    const versionPicker = h('label', { class: 'check', title: 'Профиль XSD для всей партии: XML строятся и проверяются по выбранной схеме' },
+      'Версия XSD',
+      h('select', { onchange: e => {
+        state.schemaVersion = schema.checkVersion(e.target.value);
+        if (state.files.length) recalculate(); else render();
+      } }, schema.versions().map(v => h('option', { value: v, selected: v === state.schemaVersion },
+        v === schema.DEFAULT ? `${v} — карточка клиента` : `${v} — с ЕИО, представителем и бенефициаром`))));
+
     const drop = h('div', { class: 'drop',
       ondragover: e => { e.preventDefault(); drop.classList.add('over'); },
       ondragleave: () => drop.classList.remove('over'),
@@ -169,6 +205,8 @@
     },
       h('button', { class: 'primary', onclick: () => picker.click() }, 'Выбрать csv'),
       h('span', { class: 'muted' }, 'или перетащите сюда файлы выгрузки PRSN, BUSN, LEGL — можно несколько сразу'),
+      h('span', { class: 'spacer' }),
+      versionPicker,
       picker);
 
     const root = h('section', { class: 'tab-body' },

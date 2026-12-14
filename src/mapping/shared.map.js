@@ -17,28 +17,43 @@
     map('client.employeePosition',  opt('employee.position')                            ),
   ];
 
+  /**
+   * Правила «физическое лицо → СведенияФЛИП»: одни и те же для основного клиента и связанных лиц.
+   * @param p     префикс входной секции: main | ceo | agent | ben
+   * @param o     алиасы выходных объектов: { fl, name, birth, doc } (fl/flName/flBirth/flDoc или ceoFl/ceoName/…)
+   * @param opt   snils, pep — есть ли эти колонки у секции;
+   *              strict — правила связанного лица (v2): невозможная дата, документ не паспорт РФ и
+   *              повреждённые Excel реквизиты — ошибки строки, а не предупреждения
+   */
+  function personRules(p, o, { snils = false, pep = false, strict = false } = {}) {
+    const date = strict ? t.strict(t.date) : t.date;
+    return [
+    //    поле (выход)               источник (вход)                    преобразование
+      map(`${o.name}.last`,         src(`${p}.lastName`)                                ),
+      map(`${o.name}.first`,        src(`${p}.firstName`)                               ),
+      map(`${o.name}.middle`,       src(`${p}.middleName`)                              ),
+      map(`${o.fl}.inn`,            src(`${p}.inn`),                   strict ? t.noExcel('ИНН', t.inn(12)) : t.inn(12)),
+      snils && map(`${o.fl}.snils`, src(`${p}.snils`),                 strict ? t.noExcel('СНИЛС', t.snils) : t.snils),
+      map(`${o.fl}.oksm`,           src(`${p}.citizenship`),           t.country('code')),
+      map(`${o.fl}.country`,        src(`${p}.citizenship`),           t.country('name')),
+      map(`${o.fl}.citizenshipKind`, src(`${p}.citizenship`),          t.citizenshipKind),
+      map(`${o.fl}.birthDate`,      src(`${p}.birthDate`),             date             ),
+      map(`${o.birth}.city`,        src(`${p}.birthPlace`)                              ),
+      map(`${o.doc}.kind`,          src(`${p}.docType`),               strict ? t.passportOnly('code') : t.passport('code')),
+      map(`${o.doc}.kindName`,      src(`${p}.docType`),               strict ? t.passportOnly('name') : t.passport('name')),
+      map(`${o.doc}.series`,        src(`${p}.docSeries`),             strict ? t.passportPart('серия', 4) : undefined),
+      map(`${o.doc}.number`,        src(`${p}.docNumber`),             strict ? t.passportPart('номер', 6) : undefined),
+      map(`${o.doc}.issueDate`,     src(`${p}.docIssueDate`),          date             ),
+      map(`${o.doc}.issuer`,        src(`${p}.docIssuer`)                               ),
+      map(`${o.doc}.deptCode`,      src(`${p}.docDeptCode`)                             ),
+      pep && map(`${o.fl}.pepFlag`, src(`${p}.pep`),                   t.pepFlag        ),
+      pep && map(`${o.fl}.kinship`, src(`${p}.pepKin`),                t.kinship        ),
+    ].filter(Boolean);
+  }
+
   /** Сведения о физическом лице: общие для ФЛ (PRSN) и ИП (BUSN). */
   const PERSON = [
-  //    поле (выход)                 источник (вход)                    преобразование
-    map('flName.last',              src('main.lastName')                                ),
-    map('flName.first',             src('main.firstName')                               ),
-    map('flName.middle',            src('main.middleName')                              ),
-    map('fl.inn',                   src('main.inn'),                   t.inn(12)        ),
-    map('fl.snils',                 src('main.snils'),                 t.snils          ),
-    map('fl.oksm',                  src('main.citizenship'),           t.country('code')),
-    map('fl.country',               src('main.citizenship'),           t.country('name')),
-    map('fl.citizenshipKind',       src('main.citizenship'),           t.citizenshipKind),
-    map('fl.birthDate',             src('main.birthDate'),             t.date           ),
-    map('flBirth.city',             src('main.birthPlace')                              ),
-    map('flDoc.kind',               src('main.docType'),               t.passport('code')),
-    map('flDoc.kindName',           src('main.docType'),               t.passport('name')),
-    map('flDoc.series',             src('main.docSeries')                               ),
-    map('flDoc.number',             src('main.docNumber')                               ),
-    map('flDoc.issueDate',          src('main.docIssueDate'),          t.date           ),
-    map('flDoc.issuer',             src('main.docIssuer')                               ),
-    map('flDoc.deptCode',           src('main.docDeptCode')                             ),
-    map('fl.pepFlag',               src('main.pep'),                   t.pepFlag        ),
-    map('fl.kinship',               src('main.pepKin'),                t.kinship        ),
+    ...personRules('main', { fl: 'fl', name: 'flName', birth: 'flBirth', doc: 'flDoc' }, { snils: true, pep: true }),
     map('addrReg.*',                src('main.addrReg'),               t.address        ),
     map('addrPrb.*',                src('main.addrLive'),              t.address        ),
     required('flDoc.series',        'не заполнена серия паспорта: в системе-источнике паспортные данные обязательны'),
@@ -74,5 +89,8 @@
     ['Полномочия по',               'auth.validTo'],
   ];
 
-  C.mapping.shared = { CLIENT, PERSON, BENEFICIARY_INFO, BANK_INFO, INVESTOR_INFO, AGENT_INFO };
+  /** Сведения самого клиента для «Иной информации» по типам; заполняют prsn/busn/legl.map.js. Нужны профилю v2. */
+  const OWN_INFO = {};
+
+  C.mapping.shared = { CLIENT, PERSON, personRules, BENEFICIARY_INFO, BANK_INFO, INVESTOR_INFO, AGENT_INFO, OWN_INFO };
 })(globalThis.Comita);
