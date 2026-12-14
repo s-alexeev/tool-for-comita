@@ -4,7 +4,7 @@
   'use strict';
   const { h, fill, download, readText, settings } = C.ui.dom;
   const { load } = C.services.load;
-  const { convertAll } = C.services.convert;
+  const { convertAll, assignNames } = C.services.convert;
   const exporter = C.services.exporter;
   const { schema } = C.services;
 
@@ -65,12 +65,18 @@
     function recalculate() {
       state.loadIssues = [];
       state.results = [];
-      for (const f of state.files) {
+      state.files.forEach((f, k) => {
         const loaded = load(f.text, f.name);
         state.loadIssues.push(...loaded.issues);
-        if (loaded.type) state.results.push(...convertAll(loaded, { employee: state.employee, schemaVersion: state.schemaVersion }));
-      }
-      const keep = state.selected && state.results.find(r => r.id === state.selected.id && r.type === state.selected.type && r.line === state.selected.line);
+        if (!loaded.type) return;
+        const results = convertAll(loaded, { employee: state.employee, schemaVersion: state.schemaVersion });
+        for (const r of results) r.sourceNo = k + 1;
+        state.results.push(...results);
+      });
+      // Имена XML уникальны во всей партии: одинаковый идентификатор в разных файлах — разные файлы ZIP.
+      assignNames(state.results);
+      const was = state.selected;
+      const keep = was && state.results.find(r => r.sourceNo === was.sourceNo && r.line === was.line && r.type === was.type && r.id === was.id);
       state.selected = keep || state.results[0] || null;
       render();
     }

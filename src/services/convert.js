@@ -72,19 +72,64 @@
     return result;
   }
 
+  const NAME_ISSUE = 'name';
+  const nameKey = name => name.toLowerCase();
+
+  /**
+   * Уникальные имена XML в партии. Совпадение — повтор идентификатора или разные идентификаторы с одинаковым
+   * безопасным именем («a/b» и «a b»), без учёта регистра (файловые системы Windows и macOS). Каждому файлу
+   * группы к имени добавляется номер строки csv (__r5), при нескольких файлах csv — и номер файла (__f2_r5),
+   * плюс предупреждение. Повторный вызов пересчитывает имена с нуля (UI вызывает после объединения файлов).
+   * Номер файла — result.sourceNo (1, если не задан).
+   */
+  function assignNames(results) {
+    const groups = new Map();
+    for (const r of results) {
+      if (!r.baseName) r.baseName = r.fileName;
+      r.issues = r.issues.filter(i => i.kind !== NAME_ISSUE);
+      const key = nameKey(r.baseName);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    const severalFiles = new Set(results.map(r => r.sourceNo || 1)).size > 1;
+    const where = r => (severalFiles ? `файл ${r.sourceNo || 1}, строка ${r.line}` : `строка ${r.line}`);
+    const taken = new Set();
+    for (const [key, list] of groups) if (list.length === 1) { list[0].fileName = list[0].baseName; taken.add(key); }
+    for (const list of groups.values()) {
+      if (list.length === 1) continue;
+      for (const r of list) {
+        const tail = `${r.schemaVersion === schema.DEFAULT ? '' : `_${r.schemaVersion}`}.xml`;
+        const stem = r.baseName.slice(0, -tail.length);
+        const mark = severalFiles ? `__f${r.sourceNo || 1}_r${r.line}` : `__r${r.line}`;
+        let name = `${stem}${mark}${tail}`;
+        for (let n = 2; taken.has(nameKey(name)); n++) name = `${stem}${mark}_${n}${tail}`;
+        taken.add(nameKey(name));
+        r.fileName = name;
+        const others = list.filter(o => o !== r).map(where).join('; ');
+        r.issues.push({
+          level: 'warn', field: 'main.userId', kind: NAME_ISSUE,
+          message: `имя файла ${r.baseName} совпадает с другими клиентами партии (${others}) — идентификатор повторяется или отличается только недопустимыми в имени символами; файл назван ${name}`,
+        });
+      }
+    }
+    return results;
+  }
+
   /** Ошибки заголовка (строка 1): колонки сдвинуты, значения попали бы не в те поля. */
   const headerBroken = loaded => (loaded.issues || []).some(i => i.level === 'error' && i.line === 1);
 
   /**
-   * Конвертирует все строки загруженного файла.
+   * Конвертирует все строки загруженного файла; имена XML уникальны в пределах файла (assignNames).
    * v2 не конвертирует файл с ошибками заголовка (возвращает []): причина — в loaded.issues.
    * v1 сохраняет прежнее поведение.
    */
   function convertAll(loaded, options = {}) {
     const schemaVersion = versionOf(options);
     if (schemaVersion !== schema.DEFAULT && headerBroken(loaded)) return [];
-    return loaded.rows.map(row => convert(row, loaded.type, options));
+    const results = loaded.rows.map(row => convert(row, loaded.type, options));
+    if (loaded.fileName) for (const r of results) r.source = loaded.fileName;
+    return assignNames(results);
   }
 
-  C.services.convert = { convert, convertAll, specFor, headerBroken };
+  C.services.convert = { convert, convertAll, assignNames, specFor, headerBroken };
 })(globalThis.Comita);

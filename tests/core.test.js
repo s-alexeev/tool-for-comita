@@ -44,3 +44,19 @@ test('xml: запись и разбор, экранирование, комме�
   assert.equal(xml.parse(text).children[0].text, 'ООО "Рога & <копыта>"');
   assert.throws(() => xml.parse('<А><Б></А>'));
 });
+
+test('xml: недопустимые в XML 1.0 символы и ссылки на них отклоняются, экранированный текст — нет', () => {
+  assert.deepEqual(xml.invalidChar('a\u0001b'), { index: 1, code: 'U+0001' });
+  for (const s of ['\u000B', '\u000C', '\u001F', '\uFFFE', '\uFFFF', '\uD800']) assert.ok(xml.invalidChar(`x${s}`), JSON.stringify(s));
+  for (const s of ['\t', '\n', '\r', ' ', 'я', '\uE000', '😀']) assert.equal(xml.invalidChar(`x${s}`), null, JSON.stringify(s));
+
+  assert.throws(() => xml.parse('<a>x\u0001y</a>'), /строка 1: недопустимый в XML символ U\+0001/);
+  assert.throws(() => xml.parse('<a>\n\n\u001B</a>'), /строка 3: недопустимый в XML символ U\+001B/);
+  for (const ref of ['&#1;', '&#x1F;', '&#xb;', '&#0;', '&#xFFFE;', '&#xD800;', '&#1114112;']) {
+    assert.throws(() => xml.parse(`<a>${ref}</a>`), /недопустимый символ/, ref);
+    assert.throws(() => xml.parse(`<a b="${ref}"/>`), /недопустимый символ/, `${ref} в атрибуте`);
+  }
+  assert.equal(xml.parse('<a>&amp;#1;</a>').text, '&#1;', 'экранированный амперсанд — обычный текст');
+  assert.equal(xml.parse('<a>&#9;&#xA;&#x1F600;</a>').text, '\t\n😀');
+  assert.equal(xml.parse('\uFEFF<a/>').tag, 'a', 'BOM в начале документа допустим');
+});

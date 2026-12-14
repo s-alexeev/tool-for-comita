@@ -343,7 +343,206 @@ test('выгрузка v2: готовность к импорту отличае
   assert.ok(rejected.some(line => line[9] === 'ошибка данных' && /^Представитель: /.test(line[11])));
   assert.ok(report.some(line => line[7] === 'да' && line[8] === 'ОрганУправления, Представитель, Бенефициар'));
 
-  // v1: прежний состав — все XML, даже с ошибками, и прежнее имя отчёта.
-  const v1 = [convert(ok, 'LEGL'), convert(bad, 'LEGL')];
+  // v1: прежний состав — все XML, даже с ошибками, и прежнее имя отчёта. Одинаковый идентификатор — разные имена файлов.
+  const v1 = C.services.convert.assignNames([convert(ok, 'LEGL'), convert(bad, 'LEGL')]);
   assert.deepEqual(exporter.files(v1).map(f => f.name), [v1[0].fileName, v1[1].fileName, 'отчёт.csv']);
+  assert.notEqual(v1[0].fileName, v1[1].fileName);
+});
+
+/* ---------- Исправления по ревью: загрузка, имена файлов, версия выгрузки, паспорта ролей, гражданство ---------- */
+
+const { spawnSync } = require('node:child_process');
+const os = require('node:os');
+const hasXmllint = spawnSync('xmllint', ['--version']).status === 0;
+/** Вердикт xmllint по схеме версии для одного XML. */
+const xmllintOk = (text, version) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'comita-v2-'));
+  try {
+    const file = path.join(dir, 'client.xml');
+    fs.writeFileSync(file, text);
+    return spawnSync('xmllint', ['--noout', '--schema', path.join(__dirname, '..', 'schemas', version, 'CLIENTINFO.xsd'), file]).status === 0;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+};
+/** Имена записей ZIP из центрального каталога. */
+const zipNames = bytes => {
+  const b = Buffer.from(bytes), out = [];
+  for (let i = b.indexOf('PK\x01\x02', 0, 'latin1'); i >= 0; i = b.indexOf('PK\x01\x02', i + 4, 'latin1')) {
+    out.push(b.toString('utf8', i + 46, i + 46 + b.readUInt16LE(i + 28)));
+  }
+  return out;
+};
+/** Тексты всех потомков узла с тегом (на любой глубине). */
+const tagged = (node, tag) => node.children.flatMap(c => [...(c.tag === tag ? [c.text] : []), ...tagged(c, tag)]);
+const LEGAL2 = 'legal_registered_users2_profile_info.csv';
+/** Строка образца LEGL как массив ячеек с собственным идентификатором и правками по номерам колонок. */
+const cellsOf = (id, changes = {}) => {
+  const [, row] = csv.parse(read(LEGAL2));
+  const cells = [...row];
+  cells[2] = id;
+  for (const [i, v] of Object.entries(changes)) cells[i] = v;
+  return cells;
+};
+
+test('загрузка: число ячеек строки строго равно заголовку, иначе ошибка и пропуск только этой строки', () => {
+  const [header] = csv.parse(read(LEGAL2));
+  assert.equal(header.length, 111);
+  const full = cellsOf('w-1');
+  const lines = [
+    header,
+    full,                                                   // 2: 111 — верно
+    cellsOf('w-2').slice(0, 110),                           // 3: 110 — потерян «;»
+    cellsOf('w-3', { 4: 'ООО «Альфа; Бета»' }),             // 4: «;» внутри кавычек — одна ячейка
+    [...cellsOf('w-4'), ''],                                // 5: 112 — лишний «;» в конце
+    [...full.slice(0, 110), 'лишнее', full[110]],           // 6: 112 — лишняя ячейка перед последней
+    cellsOf('w-6'),                                         // 7: верно
+  ];
+  const text = csv.stringify(lines);
+  assert.ok(text.includes('"ООО «Альфа; Бета»"'), 'значение с «;» записано в кавычках');
+  const loaded = load(text, LEGAL2);
+  assert.deepEqual(loaded.rows.map(r => r.$line), [2, 4, 7]);
+  assert.equal(loaded.rows[1]['main.fullName'], 'ООО «Альфа; Бета»');
+  const errors = loaded.issues.filter(i => i.level === 'error');
+  assert.deepEqual(errors.map(i => i.line), [3, 5, 6]);
+  assert.match(errors[0].message, /строка 3: 110 ячеек, а в заголовке 111 \(не хватает 1\).*строка пропущена/);
+  assert.match(errors[1].message, /строка 5: 112 ячеек, а в заголовке 111 \(лишних 1\)/);
+  assert.match(errors[2].message, /строка 6: 112 ячеек, а в заголовке 111 \(лишних 1\)/);
+  assert.ok(loaded.issues.every(i => i.file === LEGAL2));
+
+  for (const options of [{}, V2]) {
+    const results = convertAll(loaded, options);
+    assert.deepEqual(results.map(r => r.line), [2, 4, 7]);
+    assert.ok(results.every(r => r.ok), JSON.stringify(results.map(r => errorsOf(r))));
+  }
+  const report = csv.parse(exporter.report(convertAll(loaded, V2), { schemaVersion: 'v2', loadIssues: loaded.issues }));
+  assert.equal(report[0][12], 'Файл csv');
+  assert.ok(report.slice(1).every(line => line[12] === LEGAL2), 'файл указан и у замечаний загрузки, и у клиентов');
+  assert.equal(report.filter(line => line[9] === 'ошибка загрузки').length, 3);
+});
+
+test('загрузка: недопустимый в XML символ — ошибка и пропуск строки; VT и FF заменяются пробелом', () => {
+  const [header] = csv.parse(read(LEGAL2));
+  const text = csv.stringify([
+    header,
+    cellsOf('c-1', { 4: 'ООО\u0001Ромашка' }),
+    cellsOf('c-2', { 4: 'ООО\u000BРомашка\u000C', 5: 'Ромашка\u000Cплюс' }),
+    cellsOf('c-3', { 36: '12\u001F34', 5: 'A\u0008' }),
+  ]);
+  const loaded = load(text, LEGAL2);
+  assert.deepEqual(loaded.rows.map(r => r.$line), [3]);
+  assert.equal(loaded.rows[0]['main.fullName'], 'ООО Ромашка');
+  assert.equal(loaded.rows[0]['main.shortName'], 'Ромашка плюс');
+  const errors = loaded.issues.filter(i => i.level === 'error');
+  assert.deepEqual(errors.map(i => i.line), [2, 4]);
+  assert.match(errors[0].message, /строка 2: недопустимый в XML символ — колонка 5 «[^»]+» \(U\+0001\); строка пропущена/);
+  assert.match(errors[1].message, /колонка 6 «[^»]+» \(U\+0008\), колонка 37 «[^»]+» \(U\+001F\)/);
+
+  for (const version of ['v1', 'v2']) {
+    const [r] = convertAll(loaded, { schemaVersion: version });
+    assert.ok(r.ok && r.xsd.ok, JSON.stringify(errorsOf(r)));
+    assert.equal(xml.invalidChar(r.xml), null);
+    assert.ok(r.xml.includes('ООО Ромашка'));
+    assert.doesNotThrow(() => xml.parse(r.xml));
+    if (hasXmllint) assert.ok(xmllintOk(r.xml, version), `${version}: xmllint`);
+  }
+});
+
+test('имена XML: повтор идентификатора, регистр и совпадение после замены символов — уникальные имена и предупреждение', () => {
+  const ids = [['a/b', 2], ['a b', 3], ['X1', 4], ['x1', 5], ['a__r2', 6], ['a', 7], ['a', 8], ['solo', 9]];
+  const results = ids.map(([id, line]) => convert(legal({ 'main.userId': id, $line: line }), 'LEGL', V2));
+  C.services.convert.assignNames(results);
+  assert.deepEqual(results.map(r => r.fileName), [
+    'LEGL_a_b__r2_v2.xml', 'LEGL_a_b__r3_v2.xml', 'LEGL_X1__r4_v2.xml', 'LEGL_x1__r5_v2.xml',
+    'LEGL_a__r2_v2.xml', 'LEGL_a__r7_v2.xml', 'LEGL_a__r8_v2.xml', 'LEGL_solo_v2.xml',
+  ]);
+  const named = results.map(r => r.issues.filter(i => i.kind === 'name'));
+  assert.deepEqual(named.map(list => list.length), [1, 1, 1, 1, 0, 1, 1, 0]);
+  assert.ok(named[0][0].level === 'warn' && /совпадает с другими клиентами партии \(строка 3\).*файл назван LEGL_a_b__r2_v2\.xml/.test(named[0][0].message));
+  assert.ok(results.every(r => r.ok), 'предупреждение об имени не отменяет готовность');
+
+  // Повторный вызов (пересчёт в интерфейсе) не плодит предупреждений и не меняет имена.
+  const before = JSON.stringify(results.map(r => [r.fileName, r.issues]));
+  C.services.convert.assignNames(results);
+  assert.equal(JSON.stringify(results.map(r => [r.fileName, r.issues])), before);
+
+  // Совпадение с уже занятым именем: к имени добавляется номер.
+  const taken = [convert(legal({ 'main.userId': 'a__r2', $line: 9 }), 'LEGL', V2), ...[2, 3].map(line => convert(legal({ 'main.userId': 'a', $line: line }), 'LEGL', V2))];
+  assert.deepEqual(C.services.convert.assignNames(taken).map(r => r.fileName), ['LEGL_a__r2_v2.xml', 'LEGL_a__r2_2_v2.xml', 'LEGL_a__r3_v2.xml']);
+
+  // Несколько исходных файлов: в имени номер файла и строки, в предупреждении — файл и строка.
+  const two = [1, 2].map(sourceNo => Object.assign(convert(legal({ $line: 2 }), 'LEGL'), { sourceNo }));
+  C.services.convert.assignNames(two);
+  assert.deepEqual(two.map(r => r.fileName), ['LEGL_8a8675e8-e3fa-49b0-3005-067cad3d2c17__f1_r2.xml', 'LEGL_8a8675e8-e3fa-49b0-3005-067cad3d2c17__f2_r2.xml']);
+  assert.match(two[0].issues.find(i => i.kind === 'name').message, /\(файл 2, строка 2\)/);
+
+  // Архив: все записи уникальны и совпадают с составом выгрузки.
+  const files = exporter.files(results, V2).map(f => f.name);
+  const inZip = zipNames(exporter.archive(results, V2));
+  assert.deepEqual(inZip, files);
+  assert.equal(new Set(inZip.map(n => n.toLowerCase())).size, inZip.length);
+  assert.equal(inZip.length, results.length + 1);
+});
+
+test('выгрузка: повтор имён файлов (в том числе по регистру) — ошибка, а не перезапись', () => {
+  const pair = [convert(legal(), 'LEGL', V2), convert(legal({ $line: 3 }), 'LEGL', V2)];
+  assert.equal(pair[0].fileName, pair[1].fileName);
+  assert.throws(() => exporter.files(pair), /повторяются имена файлов \(LEGL_8a8675e8-e3fa-49b0-3005-067cad3d2c17_v2\.xml\)/);
+  assert.throws(() => exporter.archive(pair), /повторяются имена файлов/);
+  pair[1].fileName = pair[1].fileName.toUpperCase();
+  assert.throws(() => exporter.files(pair), /повторяются имена файлов/);
+});
+
+test('выгрузка: версия берётся из результатов; смешанная партия и расхождение с явной версией — ошибка', () => {
+  const ok = convert(legal(), 'LEGL', V2);
+  const bad = convert(legal({ 'main.userId': 'other', 'agent.userType': C.model.dict.roles.agent.no, $line: 3 }), 'LEGL', V2);
+  assert.ok(ok.ok && !bad.ok);
+  assert.deepEqual(exporter.files([ok, bad]).map(f => f.name), [ok.fileName, 'отчёт_v2.csv'], 'без опций: v2-состав и имя отчёта');
+  assert.equal(csv.parse(exporter.report([ok, bad]))[0][0], 'Версия XSD');
+  assert.deepEqual(zipNames(exporter.archive([ok, bad])), [ok.fileName, 'отчёт_v2.csv']);
+
+  const v1 = convert(legal({ 'main.userId': 'v1' }), 'LEGL');
+  assert.throws(() => exporter.files([ok, v1]), /разных версий XSD \(v2, v1\)/);
+  assert.throws(() => exporter.files([ok], { schemaVersion: 'v1' }), /построены по XSD v2, а выгрузка запрошена для v1/);
+  assert.throws(() => exporter.report([v1], { schemaVersion: 'v2' }), /построены по XSD v1/);
+  assert.throws(() => exporter.files([ok], { schemaVersion: 'v3' }), /Неизвестная версия XSD/);
+  assert.deepEqual(exporter.files([]).map(f => f.name), ['отчёт.csv']);
+  assert.deepEqual(exporter.files([v1]).map(f => f.name), [v1.fileName, 'отчёт.csv']);
+});
+
+test('паспорт связанного лица: ничего не дописывается и не обрезается; длиннее XSD — ошибка роли, короче — предупреждение', () => {
+  const long = '1'.repeat(55);
+  const r = convert(legal({ 'ceo.docNumber': long }), 'LEGL', V2);
+  assert.equal(r.roles.ceo, 'error');
+  assert.ok(r.xsd.ok && !r.ok);
+  assert.ok(errorsOf(r).some(i => i.field === 'ceo.docNumber' && /НомДок: значение «1{55}» длиннее 50 символов \(ограничение XSD\), не обрезано/.test(i.message)));
+  assert.equal(all(info(r), 'ОрганУправления').length, 0, 'роль не создана');
+  assert.deepEqual((r.xml.match(/1{50,}/g) || []).map(s => s.length), [55], 'номер целиком только в «Иной информации», без обрезанной копии');
+  assert.ok(/1{55}/.test(at(info(r), 'ИнаяИнф')));
+
+  const longSeries = convert(legal({ 'agent.docSeries': '7'.repeat(51) }), 'LEGL', V2);
+  assert.equal(longSeries.roles.agent, 'error');
+  assert.ok(errorsOf(longSeries).some(i => /СерияДок: значение «7{51}» длиннее 50 символов/.test(i.message)));
+
+  const short = convert(legal({ 'ceo.docNumber': '12345' }), 'LEGL', V2);
+  assert.ok(short.ok && short.xsd.ok);
+  assert.equal(short.roles.ceo, 'created');
+  assert.ok(short.issues.some(i => i.level === 'warn' && i.field === 'ceo.docNumber' && /5 цифр вместо 6.*ведущие нули не дописываются/.test(i.message)));
+  assert.deepEqual(all(info(short), 'ОрганУправления').flatMap(n => tagged(n, 'НомДок')), ['12345']);
+
+  const letters = convert(legal({ 'ceo.docNumber': '12A456' }), 'LEGL', V2);
+  assert.ok(letters.ok && letters.issues.some(i => i.level === 'warn' && i.field === 'ceo.docNumber'));
+  assert.deepEqual(all(info(letters), 'ОрганУправления').flatMap(n => tagged(n, 'НомДок')), ['12A456']);
+});
+
+test('гражданство вне ОКСМ: ВидГражданства не выводится (v1 и v2), XML проходит XSD', () => {
+  const prsn = sample('prsn_registered_users_profile_info.csv').rows[0];
+  const person = convert({ ...prsn, 'main.citizenship': 'ZZZ' }, 'PRSN');
+  assert.ok(person.xsd.ok, JSON.stringify(person.xsd.errors));
+  assert.equal(tagged(info(person), 'ВидГражданства').length, 0);
+  assert.ok(person.issues.some(i => i.level === 'warn' && /«ZZZ» не найдено в справочнике ОКСМ/.test(i.message)));
+  assert.equal(tagged(info(convert(prsn, 'PRSN')), 'ВидГражданства').length, 1, 'для страны из ОКСМ — по-прежнему выводится');
+
+  const ceo = convert(legal({ 'ceo.citizenship': 'ZZZ' }), 'LEGL', V2);
+  assert.ok(ceo.ok && ceo.xsd.ok);
+  assert.equal(all(info(ceo), 'ОрганУправления').flatMap(n => tagged(n, 'ВидГражданства')).length, 0);
+  assert.ok(all(info(convert(legal(), 'LEGL', V2)), 'ОрганУправления').flatMap(n => tagged(n, 'ВидГражданства')).length > 0);
 });

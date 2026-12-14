@@ -50,6 +50,7 @@
       const entry = { origin: input.origin, source: input.source, sourceLabel: input.sourceLabel };
       if (role) Object.assign(entry, { field, role: role.label });
       if (r.note) entry.note = r.note;
+      if (r.transform && r.transform.exact) entry.exact = true;
       const ctx = {
         row, type: spec.type, options,
         warn: message => { issues.push({ level: 'warn', field, message: say(message) }); },
@@ -99,6 +100,7 @@
   /**
    * Приводит значения к ограничениям XSD: слишком длинный текст обрезается,
    * значение, которое всё равно не проходит по схеме, не выводится. В обоих случаях — предупреждение.
+   * Реквизит с entry.exact (номер документа связанного лица) не обрезается: превышение длины — ошибка, значение не выводится.
    */
   function fitToSchema(values, model, issues) {
     for (const [path, entry] of values) {
@@ -108,8 +110,13 @@
       const field = entry.field || name;
       const lead = entry.role ? `${entry.role}: ${name}` : name;
       const fit = raw => {
-        let v = String(raw).replace(/[\r\n]+/g, ' ').trim();
+        let v = String(raw).replace(/[\r\n\v\f]+/g, ' ').trim();
         const tooLong = checkSimple(decl.simple, v).find(p => p.facet === 'maxLength');
+        if (tooLong && entry.exact) {
+          issues.push({ level: 'error', field, message: `${lead}: значение «${v}» длиннее ${tooLong.limit} символов (ограничение XSD), не обрезано и не выведено` });
+          entry.rejected = v;
+          return undefined;
+        }
         if (tooLong) {
           issues.push({ level: 'warn', field, message: `${lead}: текст длиннее ${tooLong.limit} символов, обрезан` });
           v = [...v].slice(0, tooLong.limit).join('').trim();

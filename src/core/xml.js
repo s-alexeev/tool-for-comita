@@ -5,8 +5,21 @@
   'use strict';
 
   const ENT = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+  /* Символы, допустимые в XML 1.0 (production Char): всё прочее — управляющие символы, одиночные суррогаты, U+FFFE/U+FFFF. */
+  const BAD_CHAR = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+  const hex = code => `U+${code.toString(16).toUpperCase().padStart(4, '0')}`;
+  /** Первый недопустимый в XML символ строки: { index, code: 'U+0001' } или null. */
+  function invalidChar(s) {
+    const m = BAD_CHAR.exec(String(s));
+    return m ? { index: m.index, code: hex(m[0].codePointAt(0)) } : null;
+  }
   const decode = s => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => {
-    if (e[0] === '#') return String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : +e.slice(1));
+    if (e[0] === '#') {
+      const code = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : +e.slice(1);
+      const ch = code <= 0x10FFFF ? String.fromCodePoint(code) : '';
+      if (!ch || invalidChar(ch)) throw new Error(`XML: ссылка ${m} на недопустимый символ`);
+      return ch;
+    }
     if (e in ENT) return ENT[e];
     throw new Error(`XML: неизвестная сущность ${m}`);
   });
@@ -20,6 +33,8 @@
     let pos = 0, line = 1, counted = 0;
     const lineAt = p => { for (; counted < p; counted++) if (src.charCodeAt(counted) === 10) line++; return line; };
     const fail = msg => { throw new Error(`XML, строка ${lineAt(pos)}: ${msg}`); };
+    const bad = invalidChar(src.charCodeAt(0) === 0xFEFF ? src.slice(1) : src);
+    if (bad) { pos = bad.index; fail(`недопустимый в XML символ ${bad.code}`); }
     const skipUntil = (end, what) => {
       const i = src.indexOf(end, pos);
       if (i < 0) fail(`не закрыт ${what}`);
@@ -86,5 +101,5 @@
     return out.join('\n') + '\n';
   }
 
-  C.core.xml = { parse, serialize, escapeText };
+  C.core.xml = { parse, serialize, escapeText, invalidChar };
 })(globalThis.Comita);

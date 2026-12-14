@@ -9,7 +9,17 @@
 
   const ROLE_TAGS = [['ceo', 'ОрганУправления'], ['agent', 'Представитель'], ['ben', 'Бенефициар']];
 
-  const versionOf = options => (options.schemaVersion === undefined ? schema.DEFAULT : schema.checkVersion(options.schemaVersion));
+  /**
+   * Версия выгрузки: явная (options.schemaVersion) или по результатам; без того и другого — v1.
+   * Результаты разных версий в одной выгрузке и расхождение с явной версией — ошибка, а не молчаливая подмена.
+   */
+  function versionOf(results, options) {
+    const given = options.schemaVersion === undefined ? undefined : schema.checkVersion(options.schemaVersion);
+    const found = [...new Set(results.map(r => r.schemaVersion || schema.DEFAULT))];
+    if (found.length > 1) throw new Error(`Выгрузка: в одной партии результаты разных версий XSD (${found.join(', ')})`);
+    if (given && found.length && found[0] !== given) throw new Error(`Выгрузка: результаты построены по XSD ${found[0]}, а выгрузка запрошена для ${given}`);
+    return given || found[0] || schema.DEFAULT;
+  }
   const suffix = v => (v === schema.DEFAULT ? '' : `_${v}`);
 
   /** Имена архива и отчёта для профиля: v1 — прежние, остальные — с суффиксом версии. */
@@ -20,12 +30,17 @@
 
   /** Состав выгрузки: [{ name, text }]. options: { schemaVersion, loadIssues }. */
   function files(results, options = {}) {
-    const v = versionOf(options);
+    const v = versionOf(results, options);
     const ready = v === schema.DEFAULT ? results : results.filter(r => r.ok);
-    return [
+    const list = [
       ...ready.map(r => ({ name: r.fileName, text: r.xml })),
-      { name: names(v).report, text: report(results, options) },
+      { name: names(v).report, text: report(results, { ...options, schemaVersion: v }) },
     ];
+    // Повтор имени (без учёта регистра) — перезапись файла в папке или два одноимённых файла в ZIP.
+    const seen = new Set(), repeated = new Set();
+    for (const f of list) (seen.has(f.name.toLowerCase()) ? repeated.add(f.name) : seen.add(f.name.toLowerCase()));
+    if (repeated.size) throw new Error(`Выгрузка: повторяются имена файлов (${[...repeated].join(', ')}); имена задаёт convert.assignNames`);
+    return list;
   }
 
   /** ZIP выгрузки. @returns {Uint8Array} */
@@ -35,11 +50,11 @@
 
   /** Отчёт csv: по строке на каждое замечание и на каждого клиента без замечаний. */
   function report(results, options = {}) {
-    const v = versionOf(options);
+    const v = versionOf(results, options);
     if (v === schema.DEFAULT) return reportV1(results);
-    const rows = [['Версия XSD', 'Файл XML', 'Тип', 'Идентификатор', 'Клиент', 'Строка csv', 'Проверка XSD', 'Готов к импорту', 'Роли в XML', 'Вид замечания', 'Поле', 'Замечание']];
+    const rows = [['Версия XSD', 'Файл XML', 'Тип', 'Идентификатор', 'Клиент', 'Строка csv', 'Проверка XSD', 'Готов к импорту', 'Роли в XML', 'Вид замечания', 'Поле', 'Замечание', 'Файл csv']];
     for (const i of options.loadIssues || []) {
-      rows.push([v, '', '', '', '', i.line || '', '', 'нет', '', i.level === 'error' ? 'ошибка загрузки' : 'предупреждение загрузки', '', i.message]);
+      rows.push([v, '', '', '', '', i.line || '', '', 'нет', '', i.level === 'error' ? 'ошибка загрузки' : 'предупреждение загрузки', '', i.message, i.file || '']);
     }
     for (const r of results) {
       const roles = ROLE_TAGS.filter(([k]) => r.roles && r.roles[k] === 'created').map(([, tag]) => tag).join(', ');
@@ -48,8 +63,8 @@
         ...r.xsd.errors.map(e => ['ошибка XSD', e.path, e.message]),
         ...r.issues.map(i => [i.level === 'error' ? 'ошибка данных' : 'предупреждение', i.field, i.message]),
       ];
-      if (!notes.length) rows.push([...head, '', '', '']);
-      for (const n of notes) rows.push([...head, ...n]);
+      if (!notes.length) notes.push(['', '', '']);
+      for (const n of notes) rows.push([...head, ...n, r.source || '']);
     }
     return csv.stringify(rows);
   }

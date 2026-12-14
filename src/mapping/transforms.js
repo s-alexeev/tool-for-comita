@@ -67,7 +67,12 @@
       return c[field] || undefined;
     };
   }
-  const citizenshipKind = value => D.citizenshipKind[clean(value).toUpperCase()] || D.citizenshipKind['*'];
+  /** ВидГражданства: только для страны из ОКСМ. Неизвестный код не выдаётся за иностранное гражданство (поле необязательное). */
+  const citizenshipKind = value => {
+    const code = clean(value).toUpperCase();
+    if (!D.oksm[code]) return undefined;
+    return D.citizenshipKind[code] || D.citizenshipKind['*'];
+  };
 
   /** В системе только паспорта РФ: код и наименование постоянны, колонка «Документ» лишь сверяется. */
   function passport(field) {
@@ -99,14 +104,18 @@
     };
   }
 
-  /** Серия или номер паспорта: строка как есть, с ведущими нулями. Нули не дописываются, неверная длина — предупреждение. */
-  const passportPart = (label, digits) => noExcel(`${label} паспорта`, (value, ctx) => {
+  /**
+   * Серия или номер паспорта: строка как есть, с ведущими нулями. Нули не дописываются; неверная длина или
+   * не только цифры — предупреждение (XSD не задаёт точную длину). exact: не обрезается по maxLength схемы —
+   * превышение — ошибка (engine.fitToSchema).
+   */
+  const passportPart = (label, digits) => Object.assign(noExcel(`${label} паспорта`, (value, ctx) => {
     const v = clean(value);
     const n = v.replace(/\s/g, '');
     if (!/^\d+$/.test(n)) ctx.warn(`${label} паспорта «${v}» содержит не только цифры`);
     else if (n.length !== digits) ctx.warn(`${label} паспорта «${v}»: ${n.length} цифр вместо ${digits}, проверьте (ведущие нули не дописываются)`);
     return v;
-  });
+  }), { exact: true });
 
   function okopf(value, ctx) {
     const hit = D.okopf[clean(value).toLowerCase().replace(/ё/g, 'е')];
